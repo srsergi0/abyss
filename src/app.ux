@@ -1,0 +1,10 @@
+<script>
+export default {
+  onCreate() {
+    console.info('[Abyss] awakened')
+  },
+  onDestroy() {
+    console.info('[Abyss] consumed')
+  }
+}
+</script>

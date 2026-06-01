@@ -1,0 +1,604 @@
+<template>
+  <div class="page">
+    <div if="{{scene === 'menu'}}" class="screen">
+      <text class="title">★ A B Y S S ★</text>
+      <text class="subtitle">Horror Lovecraftiano</text>
+      <input type="button" onclick="startNewGame" value="✦ COMENZAR ✦" class="btn btn-big">
+      <input type="button" if="{{hasSave}}" onclick="doLoadGame" value="CARGAR PARTIDA" class="btn btn-small">
+    </div>
+
+    <div elif="{{loading}}" class="screen">
+      <text class="loading-text">✦ invocando horrores ✦</text>
+    </div>
+
+    <div elif="{{error}}" class="screen">
+      <text class="error-text">! {{error}}</text>
+      <input type="button" onclick="retryLast" value="REINTENTAR" class="btn btn-big">
+    </div>
+
+    <div else class="game-container">
+      <div class="header-bar">
+        <text class="header-title">★ ABYSS</text>
+        <div class="header-right">
+          <text if="{{showActions}}" class="header-toggle" onclick="toggleActions">▾</text>
+          <text else class="header-toggle" onclick="toggleActions">▸</text>
+          <text class="header-rest" onclick="confirmRestart">↺</text>
+        </div>
+      </div>
+
+      <scroll class="chat-scroll" scroll-y="true" id="chat" style="{{scrollStyle}}">
+        <div class="chat-list">
+          <block for="{{item in history}}">
+            <div if="{{item.role === 'player'}}" class="msg msg-player">
+              <text class="msg-text">► {{item.text}}</text>
+            </div>
+            <div else class="msg msg-game">
+              <text class="msg-chapter">╔══ {{item.scene.chapter}} ══╗</text>
+              <block for="{{line in item.scene.visual}}">
+                <text class="msg-visual">{{line}}</text>
+              </block>
+              <text if="{{item.scene.entity}}" class="msg-entity">◉ {{item.scene.entity}}</text>
+              <text class="msg-narration">{{item.scene.narration}}</text>
+            </div>
+          </block>
+
+          <div class="loading-dot" if="{{loadingHistory}}">
+            <text class="loading-dot-text">✦</text>
+          </div>
+        </div>
+      </scroll>
+
+      <div class="actions" if="{{showActions && !loadingHistory}}">
+        <block if="{{sceneData.choices}}">
+          <input type="button" onclick="chooseA" value="{{sceneData.choices[0].text}}" class="btn btn-choice">
+          <input type="button" onclick="chooseB" value="{{sceneData.choices[1].text}}" class="btn btn-choice">
+          <input type="button" onclick="chooseC" value="{{sceneData.choices[2].text}}" class="btn btn-choice">
+          <input type="button" onclick="moreChoices" value="⟳ MÁS OPCIONES" class="btn btn-more" if="{{history.length > 0}}">
+        </block>
+      </div>
+      <input type="button" if="{{!showActions}}" onclick="toggleActions" value="▸ MOSTRAR" class="btn btn-show">
+      <text if="{{dbg}}" class="dbg-bar">{{dbg}}</text>
+    </div>
+  </div>
+</template>
+
+<script>
+import fetch from '@system.fetch'
+import storage from '@system.storage'
+import vibrator from '@system.vibrator'
+
+var OR_URL = 'https://openrouter.ai/api/v1/chat/completions'
+var OR_KEY = ''
+var MODEL = 'deepseek/deepseek-v4-flash'
+var MAX_SAVED = 5
+var SYS = 'Eres ABYSS, narrador de horror cosmico lovecraftiano en espanol. 3 opciones exactas, cada una max 25 chars. Usa simbolos: ╔ ═ ╗ ✦ ▸ ◆ ▬ ★ ⋆ ◉. Narracion max 400 chars. Primera escena: viajero llega a pueblo costero, mar negro, estrellas erradas. entity es string vacio si no hay ente presente. Si piden regenerar: mantener chapter visual narration entity, solo cambiar choices.'
+var OPEN = 'Comienza ABYSS. Un viajero llega a un pueblo costero donde el mar es negro y las estrellas estan equivocadas.'
+var SCHEMA = {
+  type: 'json_schema',
+  json_schema: {
+    name: 'abyss_scene',
+    strict: true,
+    schema: {
+      type: 'object',
+      properties: {
+        chapter: { type: 'string' },
+        visual: { type: 'array', items: { type: 'string' } },
+        narration: { type: 'string' },
+        entity: { type: 'string' },
+        choices: { type: 'array', items: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false } },
+      },
+      required: ['chapter', 'visual', 'narration', 'entity', 'choices'],
+      additionalProperties: false,
+    },
+  },
+}
+
+export default {
+  data: {
+    scene: 'menu',
+    history: [],
+    hasSave: false,
+    sceneData: { chapter: '', visual: [], narration: '', entity: '', choices: [] },
+    loading: false,
+    loadingHistory: false,
+    error: '',
+    messages: [],
+    dbg: '',
+    showActions: true,
+    scrollStyle: 'height:300px',
+  },
+
+  checkSave() {
+    var self = this
+    storage.get({
+      key: 'abyss_save',
+      success: function (res) {
+        var info = typeof res
+        if (typeof res === 'string' && res.length > 0) {
+          try {
+            var state = JSON.parse(res)
+            if (state && state.history && state.history.length > 0) {
+              self.hasSave = true
+            }
+          } catch (e) { self.setDbg('check parse fail') }
+        } else if (res && res.value && res.value.length > 0) {
+          try {
+            var state = JSON.parse(res.value)
+            if (state && state.history && state.history.length > 0) {
+              self.hasSave = true
+            }
+          } catch (e) { self.setDbg('check val parse fail') }
+        } else {
+          self.setDbg('check: ' + info + ' len=' + (res ? (res.value ? res.value.length : (res.length || 0)) : 0))
+        }
+      },
+      fail: function (d, c) { self.setDbg('check fail ' + c) },
+    })
+  },
+
+  doLoadGame() {
+    var self = this
+    storage.get({
+      key: 'abyss_save',
+      success: function (res) {
+        var raw = null
+        if (typeof res === 'string') {
+          raw = res
+        } else if (res && res.value) {
+          raw = res.value
+        }
+        if (raw && raw.length > 0) {
+          try {
+            var state = JSON.parse(raw)
+            if (state && state.history && state.history.length > 0) {
+              self.history = state.history
+              self.messages = state.messages || []
+              self.sceneData = state.sceneData || { chapter: '', visual: [], narration: '', entity: '', choices: [] }
+              if (self.messages.length > MAX_SAVED * 2) {
+                self.messages = self.messages.slice(-(MAX_SAVED * 2))
+              }
+              self.scene = 'playing'
+              self.setDbg('loaded ' + state.history.length + ' scenes')
+              setTimeout(function () { self.scrollBottom() }, 300)
+            } else { self.setDbg('load: no history') }
+          } catch (e) { self.setDbg('load parse fail: ' + e.message) }
+        } else { self.setDbg('load: empty (' + (typeof res) + ')') }
+      },
+      fail: function (d, c) { self.setDbg('load fail ' + c) },
+    })
+  },
+
+  onInit() {
+    this.checkSave()
+  },
+
+  onShow() {
+    this.checkSave()
+  },
+
+  onReady() {
+    var self = this
+    setTimeout(function () { self.scrollBottom() }, 200)
+  },
+
+  toggleActions() {
+    this.showActions = !this.showActions
+    this.scrollStyle = this.showActions ? 'height:300px' : 'height:444px'
+    var self = this
+    setTimeout(function () { self.scrollBottom() }, 100)
+  },
+
+  setDbg(msg) {
+    this.dbg = msg
+    var self = this
+    setTimeout(function () { self.dbg = '' }, 3000)
+  },
+
+  scrollBottom() {
+    var el = this.$element('chat')
+    if (el) {
+      el.scrollTo({ top: 99999, left: 0, behavior: 'instant' })
+    }
+  },
+
+  saveGame() {
+    var state = {
+      history: this.history,
+      sceneData: this.sceneData,
+      messages: this.messages,
+    }
+    var str = JSON.stringify(state)
+    this.setDbg('save ' + str.length + 'b')
+    if (str.length > 0) {
+      storage.set({
+        key: 'abyss_save',
+        value: str,
+        success: function () { this.setDbg('saved!') }.bind(this),
+        fail: function (data, code) { this.setDbg('save fail ' + code) }.bind(this),
+      })
+    }
+  },
+
+  clearSave() {
+    storage.delete({
+      key: 'abyss_save',
+      fail: function (data, code) { console.log('[abyss] clear fail ' + code) },
+    })
+  },
+
+  trimMessages() {
+    if (this.messages.length > MAX_SAVED * 2) {
+      this.messages = this.messages.slice(-(MAX_SAVED * 2))
+    }
+  },
+
+  startNewGame() {
+    this.clearSave()
+    this.scene = null
+    this.history = []
+    this.sceneData = { chapter: '', visual: [], narration: '', entity: '', choices: [] }
+    this.messages = []
+    this.error = ''
+    this.loading = true
+    this.callAPI()
+  },
+
+  confirmRestart() {
+    this.scene = 'menu'
+  },
+
+  retryLast() {
+    this.error = ''
+    this.loading = true
+    this.callAPI()
+  },
+
+  chooseA() { this.pick(0) },
+  chooseB() { this.pick(1) },
+  chooseC() { this.pick(2) },
+
+  pick(i) {
+    var c = this.sceneData.choices
+    if (!c || !c[i]) return
+
+    this.loadingHistory = true
+    this.history.push({ role: 'player', text: c[i].text })
+    this.messages = this.messages.concat([{ role: 'user', content: 'Elijo: ' + c[i].text }])
+    this.trimMessages()
+    this.error = ''
+
+    var self = this
+    setTimeout(function () { self.scrollBottom() }, 50)
+    this.callAPI()
+  },
+
+  moreChoices() {
+    if (!this.sceneData || !this.sceneData.choices || this.messages.length < 2) return
+    this.loadingHistory = true
+    this.error = ''
+    this.callAPI(true)
+  },
+
+  callAPI(regenerate) {
+    var msgs = []
+
+    if (this.messages.length === 0) {
+      msgs = [{ role: 'user', content: OPEN }]
+    } else {
+      msgs = msgs.concat(this.messages)
+      if (regenerate) {
+        msgs.push({ role: 'user', content: 'Dame 3 opciones DIFERENTES para este momento. Manten el mismo escenario, narracion y ente. Solo cambia las choices.' })
+      }
+    }
+
+    var body = {
+      model: MODEL,
+      messages: [{ role: 'system', content: SYS }].concat(msgs),
+      response_format: SCHEMA,
+      max_tokens: 1024,
+    }
+
+    fetch.fetch({
+      url: OR_URL,
+      method: 'POST',
+      header: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + OR_KEY,
+      },
+      data: JSON.stringify(body),
+      responseType: 'text',
+      success: (res) => {
+        var raw = res.data
+        try {
+          var json = JSON.parse(raw)
+          var content = json.choices[0].message.content
+          var clean = content.replace(/```json/g, '').replace(/```/g, '').trim()
+          var scene = JSON.parse(clean)
+          scene.chapter = scene.chapter || 'ABYSS'
+          scene.visual = scene.visual || ['✦ ...']
+          scene.narration = scene.narration || '...'
+          scene.entity = scene.entity || ''
+
+          this.sceneData = scene
+          this.messages = msgs.concat([{ role: 'assistant', content: clean }])
+          this.trimMessages()
+          this.history.push({ role: 'game', scene: scene })
+          this.loading = false
+          this.loadingHistory = false
+          this.scene = 'playing'
+          this.saveGame()
+          vibrator.vibrate({ mode: 'short' })
+          var self = this
+          setTimeout(function () { self.scrollBottom() }, 100)
+        } catch (e) {
+          this.loading = false
+          this.loadingHistory = false
+          this.error = 'Parse error'
+        }
+      },
+      fail: (data, code) => {
+        this.loading = false
+        this.loadingHistory = false
+        this.error = '' + code
+      },
+    })
+  },
+}
+</script>
+
+<style>
+.page {
+  width: 100%;
+  height: 100%;
+  flex-direction: column;
+  background-color: #05050a;
+  padding: 0 14px;
+}
+
+/* ── MENU / STATES ── */
+
+.screen {
+  width: 100%;
+  height: 100%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.title {
+  font-size: 34px;
+  color: #7b4fbf;
+  font-weight: bold;
+  text-align: center;
+  letter-spacing: 6px;
+  margin-bottom: 4px;
+}
+
+.subtitle {
+  font-size: 14px;
+  color: #444466;
+  text-align: center;
+  margin-bottom: 40px;
+}
+
+.loading-text {
+  font-size: 18px;
+  color: #7b4fbf;
+  text-align: center;
+}
+
+.dbg-bar {
+  width: 100%;
+  font-size: 10px;
+  color: #8888aa;
+  text-align: center;
+  background-color: #1a1a2a;
+  padding: 2px 0;
+}
+
+.error-text {
+  font-size: 15px;
+  color: #cc3344;
+  text-align: center;
+  margin-bottom: 20px;
+  padding: 10px;
+}
+
+/* ── CHAT LAYOUT ── */
+
+.game-container {
+  width: 100%;
+  height: 100%;
+  flex-direction: column;
+}
+
+.header-bar {
+  width: 100%;
+  height: 36px;
+  flex-shrink: 0;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid #1a1a2a;
+  background-color: #08080d;
+}
+
+.header-title {
+  font-size: 16px;
+  color: #7b4fbf;
+  font-weight: bold;
+}
+
+.header-rest {
+  font-size: 22px;
+  color: #444466;
+}
+
+.header-right {
+  flex-direction: row;
+  align-items: center;
+}
+
+.header-toggle {
+  font-size: 18px;
+  color: #7777aa;
+  margin-right: 10px;
+}
+
+/* ── CHAT SCROLL ── */
+
+.chat-scroll {
+  width: 100%;
+  flex-direction: column;
+}
+
+.chat-list {
+  width: 100%;
+  flex-direction: column;
+}
+
+.msg {
+  width: 100%;
+  flex-direction: column;
+  margin-bottom: 8px;
+}
+
+.msg-text {
+  font-size: 14px;
+  color: #8888bb;
+  text-align: right;
+  padding: 6px 12px;
+  background-color: #0e0e18;
+  border-radius: 14px 4px 14px 14px;
+  border: 1px solid #2a2a3e;
+  width: 85%;
+  margin-left: 15%;
+}
+
+.msg-chapter {
+  font-size: 13px;
+  color: #7b4fbf;
+  text-align: left;
+  font-weight: bold;
+  margin-bottom: 6px;
+  line-height: 18px;
+}
+
+.msg-visual {
+  font-size: 14px;
+  color: #8877bb;
+  text-align: left;
+  line-height: 20px;
+}
+
+.msg-entity {
+  font-size: 13px;
+  color: #4488cc;
+  margin-top: 8px;
+  margin-bottom: 4px;
+  font-style: italic;
+  border-left: 2px solid #4488cc;
+  padding-left: 8px;
+}
+
+.msg-narration {
+  font-size: 15px;
+  color: #d4d4d4;
+  line-height: 22px;
+  margin-top: 6px;
+  margin-bottom: 4px;
+}
+
+/* ── LOADING DOT ── */
+
+.loading-dot {
+  width: 100%;
+  padding: 8px 14px;
+}
+
+.loading-dot-text {
+  font-size: 20px;
+  color: #7b4fbf;
+  animation-name: pulse;
+  animation-duration: 1s;
+  animation-iteration-count: infinite;
+  animation-timing-function: ease-in-out;
+}
+
+@keyframes pulse {
+  0% { opacity: 0.3; }
+  50% { opacity: 1; }
+  100% { opacity: 0.3; }
+}
+
+/* ── BUTTONS ── */
+
+.actions {
+  width: 100%;
+  flex-shrink: 0;
+  flex-direction: column;
+  align-items: center;
+  padding: 6px 0 8px;
+  border-top: 1px solid #1a1a2a;
+  background-color: #08080d;
+}
+
+.btn {
+  width: 88%;
+  height: 48px;
+  margin-top: 5px;
+  border-radius: 24px;
+  font-size: 16px;
+  font-weight: bold;
+  text-align: center;
+}
+
+.btn-big {
+  width: 64%;
+  height: 56px;
+  border-radius: 28px;
+  font-size: 20px;
+  background-color: #7b4fbf;
+  color: #ffffff;
+  font-weight: bold;
+}
+
+.btn-small {
+  width: 50%;
+  height: 40px;
+  border-radius: 20px;
+  font-size: 14px;
+  background-color: #12121e;
+  color: #7777aa;
+  border: 1px solid #2a2a3e;
+  margin-top: 10px;
+}
+
+.btn-choice {
+  background-color: #12121e;
+  color: #d4d4d4;
+  border: 1px solid #2a2a3e;
+}
+
+.btn-more {
+  background-color: #0a0a14;
+  color: #555577;
+  border: 1px solid #1a1a2a;
+  font-size: 13px;
+  height: 36px;
+  border-radius: 18px;
+  width: 60%;
+  margin-top: 6px;
+}
+
+.btn-show {
+  background-color: #12121e;
+  color: #7777aa;
+  border: 1px solid #2a2a3e;
+  font-size: 14px;
+  height: 40px;
+  border-radius: 20px;
+  width: 60%;
+  margin: 8px auto;
+}
+</style>

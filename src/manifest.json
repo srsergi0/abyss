@@ -1,0 +1,36 @@
+{
+  "package": "com.abyss.vela",
+  "name": "Abyss",
+  "versionName": "1.1.0",
+  "versionCode": 2,
+  "minPlatformVersion": 1000,
+  "icon": "/resources/base/media/logo.png",
+  "deviceTypeList": ["watch"],
+  "features": [
+    { "name": "system.app" },
+    { "name": "system.fetch" },
+    { "name": "system.storage" },
+    { "name": "system.vibrator" },
+    { "name": "system.router" },
+    { "name": "system.device" }
+  ],
+  "permissions": [
+    { "name": "hapjs.permission.INTERNET" }
+  ],
+  "config": {
+    "logLevel": "log",
+    "designWidth": 466
+  },
+  "display": {
+    "backgroundColor": "#050508",
+    "textColor": "#d4d4d4"
+  },
+  "router": {
+    "entry": "pages/index",
+    "pages": {
+      "pages/index": {
+        "component": "index"
+      }
+    }
+  }
+}
